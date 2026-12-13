@@ -7,7 +7,7 @@ import HowItWorksSection from '@/components/HowItWorksSection';
 import CommonThreatsSection from '@/components/CommonThreatsSection';
 import ReviewsSection from '@/components/ReviewsSection';
 import { ScanResult } from '@/components/ScanResults';
-import { checkLink } from '@/utils/linkChecker';
+import { checkLink, TooManyChecksError } from '@/utils/linkChecker';
 import { toast } from '@/hooks/use-toast';
 
 const Index = () => {
@@ -33,7 +33,9 @@ const Index = () => {
       console.error('Error scanning link:', error);
       toast({
         title: 'Error',
-        description: 'Failed to scan the link. Please try again.',
+        description: error instanceof TooManyChecksError
+          ? error.message
+          : 'Failed to scan the link. Please try again.',
         variant: 'destructive',
       });
     } finally {

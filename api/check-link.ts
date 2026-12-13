@@ -1,22 +1,92 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
+// Vercel function that checks a link or email address. It runs on the same host as the website,
+// so no other service is needed to run it. Vercel serves it at /api/check-link.
+export const config = { runtime: "edge" }
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+declare const process: { env: Record<string, string | undefined> }
+
+// Keys live in Vercel's environment variables (Project > Settings > Environment Variables),
+// never in the code.
+const IPQS_KEY = process.env.IPQS_API_KEY ?? ""
+const VIRUSTOTAL_KEY = process.env.VIRUSTOTAL_API_KEY ?? ""
+
+// Only these sites may call the checker from a browser. Add more with the ALLOWED_ORIGINS
+// environment variable, separated by commas.
+const ALLOWED_ORIGINS = [
+  "https://link-guardian-safecheck.vercel.app",
+  "http://localhost:8080",
+  "http://localhost:5173",
+  ...(process.env.ALLOWED_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean),
+]
+
+function corsFor(req: Request) {
+  const origin = req.headers.get("origin") ?? ""
+  return {
+    "Access-Control-Allow-Origin": ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0],
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Vary": "Origin",
+  }
 }
 
-serve(async (req) => {
+// A simple limit on checks per visitor. Each running copy of the function keeps its own count,
+// which is enough to stop one person from using up the paid quota in a loop.
+const LIMIT_PER_MINUTE = 20
+const recent = new Map<string, number[]>()
+
+function overLimit(ip: string) {
+  const now = Date.now()
+  const times = (recent.get(ip) ?? []).filter((t) => now - t < 60_000)
+  times.push(now)
+  recent.set(ip, times)
+  if (recent.size > 5000) recent.clear()
+  return times.length > LIMIT_PER_MINUTE
+}
+
+const MAX_INPUT_LENGTH = 2048
+
+export default async function handler(req: Request): Promise<Response> {
+  const corsHeaders = corsFor(req)
+
   // Handle CORS
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders, status: 204 })
   }
 
+  if (req.method !== "POST") {
+    return new Response(
+      JSON.stringify({ error: "Use POST" }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 405 }
+    )
+  }
+
+  const origin = req.headers.get("origin")
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return new Response(
+      JSON.stringify({ error: "This site may not use the checker" }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 403 }
+    )
+  }
+
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown"
+  if (overLimit(ip)) {
+    return new Response(
+      JSON.stringify({ error: "Too many checks. Please wait a minute and try again." }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json", "Retry-After": "60" }, status: 429 }
+    )
+  }
+
   try {
-    const { input, userId } = await req.json()
+    const { input } = await req.json()
     
-    if (!input) {
+    if (!input || typeof input !== "string") {
       return new Response(
         JSON.stringify({ error: "Input required" }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 400 }
+      )
+    }
+
+    if (input.length > MAX_INPUT_LENGTH) {
+      return new Response(
+        JSON.stringify({ error: "That link is too long to check" }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 400 }
       )
     }
@@ -38,13 +108,10 @@ serve(async (req) => {
       domain = 'unknown'
     }
 
-    // Enhanced API configuration
-    const IPQS_KEY = "019808ba-01c4-7508-80c2-b3f2dc686cc6"
-    const VIRUSTOTAL_KEY = "your-virustotal-key" // Note: Add via Supabase secrets for production
     
     // 1. Enhanced IPQS Analysis with full feature utilization
     let ipqsResult = null
-    try {
+    if (IPQS_KEY) try {
       // Use maximum IPQS features: strictness, fast mode, additional checks
       const ipqsParams = new URLSearchParams({
         strictness: '2',
@@ -85,16 +152,15 @@ serve(async (req) => {
     let vtResult = null
     try {
       // For production, use real VirusTotal API
-      if (VIRUSTOTAL_KEY && VIRUSTOTAL_KEY !== "your-virustotal-key") {
+      // Without a key, VirusTotal is left out rather than guessed, so the page never shows
+      // made-up engine counts.
+      if (VIRUSTOTAL_KEY) {
         vtResult = await callVirusTotalAPI(input, VIRUSTOTAL_KEY)
-      } else {
-        // Enhanced simulation with more realistic threat detection
-        vtResult = simulateVirusTotalEnhanced(domain, input)
       }
       console.log("🦠 VirusTotal Result:", JSON.stringify(vtResult, null, 2))
     } catch (e) {
       console.log("❌ VirusTotal API failed:", e instanceof Error ? e.message : String(e))
-      vtResult = simulateVirusTotalEnhanced(domain, input)
+      vtResult = null
     }
     
     // 3. API-Aware Heuristic Analysis
@@ -122,7 +188,7 @@ serve(async (req) => {
       { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 500 }
     )
   }
-})
+}
 
 // Real VirusTotal API implementation
 async function callVirusTotalAPI(url: string, apiKey: string) {
@@ -154,54 +220,6 @@ async function callVirusTotalAPI(url: string, apiKey: string) {
     }
   } catch (e) {
     throw new Error(`VirusTotal API error: ${e instanceof Error ? e.message : String(e)}`)
-  }
-}
-
-// Enhanced simulation with more realistic threat patterns
-function simulateVirusTotalEnhanced(domain: string, fullUrl: string) {
-  const hash = domain.split('').reduce((a, b) => a + b.charCodeAt(0), 0)
-  
-  // Known safe domains get clean results
-  const safeDomains = ['google.com', 'microsoft.com', 'apple.com', 'github.com', 'stackoverflow.com', 'wikipedia.org']
-  if (safeDomains.some(safe => domain.includes(safe))) {
-    return { positives: 0, total: 73, detected: false, scan_date: new Date().toISOString() }
-  }
-  
-  // Check for suspicious patterns that would trigger real detections
-  let suspicionLevel = 0
-  
-  // URL shorteners
-  if (/(bit\.ly|tinyurl|t\.co|ow\.ly|is\.gd)/i.test(fullUrl)) suspicionLevel += 2
-  
-  // Suspicious TLDs
-  if (/\.(tk|ml|ga|cf|top|xyz|bid|loan|win|club|site|date|click)/i.test(domain)) suspicionLevel += 3
-  
-  // IP addresses
-  if (/^https?:\/\/(?:\d{1,3}\.){3}\d{1,3}/.test(fullUrl)) suspicionLevel += 4
-  
-  // Suspicious keywords
-  const suspiciousKeywords = ['secure', 'update', 'verify', 'confirm', 'banking', 'urgent', 'suspended', 'winner', 'prize']
-  const foundKeywords = suspiciousKeywords.filter(keyword => fullUrl.toLowerCase().includes(keyword))
-  suspicionLevel += foundKeywords.length
-  
-  // Determine detection based on suspicion level
-  let positives = 0
-  if (suspicionLevel >= 5) {
-    positives = Math.min(25, 8 + (hash % 17)) // High detection
-  } else if (suspicionLevel >= 3) {
-    positives = Math.min(15, 3 + (hash % 12)) // Medium detection
-  } else if (suspicionLevel >= 1) {
-    positives = Math.min(8, 1 + (hash % 7)) // Low detection
-  } else {
-    positives = hash % 3 === 0 ? 1 + (hash % 3) : 0 // Random low chance
-  }
-  
-  return {
-    positives,
-    total: 73,
-    detected: positives > 0,
-    scan_date: new Date().toISOString(),
-    permalink: `https://virustotal.com/url/${hash}`
   }
 }
 
@@ -413,7 +431,7 @@ function analyzeHeuristics(url: string, domain: string, ipqsResult: any = null, 
   
   console.log(`🧠 Heuristic analysis complete: Score=${score}, Risk=${riskLevel}`)
   
-  return { score, riskLevel, factors, explanation }
+  return { score: Math.min(100, score), riskLevel, factors, explanation }
 }
 
 function combineAnalysis(input: string, type: string, ipqs: any, vt: any, heuristic: any) {
@@ -477,7 +495,7 @@ function combineAnalysis(input: string, type: string, ipqs: any, vt: any, heuris
     type,
     warningLevel,
     timestamp: new Date(),
-    riskScore: Math.round(riskScore),
+    riskScore: Math.min(100, Math.round(riskScore)),
     confidenceLevel,
     phishing: ipqs?.phishing || false,
     suspicious: ipqs?.suspicious || vt?.detected || false,

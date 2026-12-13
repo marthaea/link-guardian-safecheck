@@ -2,7 +2,7 @@
 import React, { useState } from 'react';
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { checkLink } from '@/utils/linkChecker';
+import { checkLink, TooManyChecksError } from '@/utils/linkChecker';
 import { toast } from "@/hooks/use-toast";
 import { ScanResult } from './ScanResults';
 import { Check, AlertTriangle, ShieldCheck, ShieldAlert } from 'lucide-react';
@@ -10,6 +10,9 @@ import { Check, AlertTriangle, ShieldCheck, ShieldAlert } from 'lucide-react';
 interface BulkCheckProps {
   onClose: () => void;
 }
+
+// The checker allows 20 checks a minute per visitor, so one batch stays under that.
+const MAX_BULK_LINKS = 20;
 
 const BulkCheck: React.FC<BulkCheckProps> = ({ onClose }) => {
   const [input, setInput] = useState('');
@@ -35,7 +38,8 @@ const BulkCheck: React.FC<BulkCheckProps> = ({ onClose }) => {
     const links = input
       .split(/[\n,\s]+/)
       .map(link => link.trim())
-      .filter(link => link.length > 0);
+      .filter(link => link.length > 0)
+      .slice(0, MAX_BULK_LINKS);
     
     try {
       // Process links in sequence to avoid too many concurrent requests
@@ -45,6 +49,14 @@ const BulkCheck: React.FC<BulkCheckProps> = ({ onClose }) => {
           setResults(prev => [...prev, result]);
         } catch (error) {
           console.error(`Error checking link ${link}:`, error);
+          if (error instanceof TooManyChecksError) {
+            toast({
+              title: "Paused",
+              description: "Too many checks in one minute. Wait a minute, then check the rest.",
+              variant: "destructive",
+            });
+            return;
+          }
           // Continue with other links even if one fails
         }
       }
@@ -81,7 +93,7 @@ const BulkCheck: React.FC<BulkCheckProps> = ({ onClose }) => {
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label htmlFor="bulk-urls" className="text-sm font-medium mb-2 block text-cyan-200">
-            Enter multiple URLs (one per line or separated by commas)
+            Enter up to 20 URLs (one per line or separated by commas)
           </label>
           <Textarea
             id="bulk-urls"

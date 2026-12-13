@@ -1,5 +1,0 @@
-
-project_id = "ulbsrnosehxzsysuyzsp"
-
-[functions.check-link]
-verify_jwt = false

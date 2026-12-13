@@ -1,7 +1,13 @@
 
 import { ScanResult } from "../components/ScanResults";
-import { supabase } from "@/integrations/supabase/client";
 import { getSuspicionScore, combineAnalysis } from "./suspiciousUrlScorer";
+
+export class TooManyChecksError extends Error {
+  constructor() {
+    super("Too many checks. Please wait a minute and try again.");
+    this.name = "TooManyChecksError";
+  }
+}
 
 // Simple in-memory cache for consistent results
 const linkCache = new Map<string, ScanResult>();
@@ -19,15 +25,22 @@ export const checkLink = async (input: string): Promise<ScanResult> => {
     
     console.log("🛡️ Starting TRIPLE-LAYER SECURITY ANALYSIS for:", input);
     
-    // Use Supabase Edge Function for proper API calls
-    const { data, error } = await supabase.functions.invoke('check-link', {
-      body: { input, userId: 'anonymous' }
+    // The checker runs as a Vercel function on the same site (api/check-link.ts).
+    const response = await fetch('/api/check-link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input }),
     });
 
-    if (error) {
-      console.error("Edge function error:", error);
+    if (response.status === 429) {
+      throw new TooManyChecksError();
+    }
+    if (!response.ok) {
+      console.error("Checker error:", response.status);
       throw new Error("Analysis service unavailable");
     }
+
+    const data = await response.json();
 
     console.log("✅ Edge function response:", data);
 
@@ -47,6 +60,8 @@ export const checkLink = async (input: string): Promise<ScanResult> => {
       country: data.country || 'Unknown',
       heuristicScore: data.heuristicAnalysis?.score || 0,
       heuristicRiskLevel: data.heuristicAnalysis?.riskLevel || 'medium',
+      ipqsAnalysis: data.ipqsAnalysis || undefined,
+      virusTotalAnalysis: data.virusTotalAnalysis || undefined,
     };
     
     // Cache the result for consistent future checks
@@ -58,6 +73,8 @@ export const checkLink = async (input: string): Promise<ScanResult> => {
     return scanResult;
   } catch (error) {
     console.error("Link checker error:", error);
+    // Too many checks in a minute: tell the person to wait, and don't cache this answer.
+    if (error instanceof TooManyChecksError) throw error;
     
     // Fall back to enhanced heuristic analysis only when edge function fails
     const heuristicAnalysis = getSuspicionScore(input, null);
@@ -160,7 +177,7 @@ function formatEdgeFunctionDetails(data: any): string {
   details.push('📊 Final Security Assessment:');
   details.push(`   • Combined Risk Score: ${data.riskScore}/100`);
   details.push(`   • Security Status: ${data.isSafe ? 'SAFE' : 'POTENTIALLY UNSAFE'}`);
-  details.push('   • Analysis Sources: IPQS + VirusTotal + Enhanced Heuristics');
+  details.push(`   • Analysis Sources: ${[data.ipqsAnalysis ? 'IPQS' : null, data.virusTotalAnalysis ? 'VirusTotal' : null, 'Enhanced Heuristics'].filter(Boolean).join(' + ')}`);
   
   details.push('');
   details.push('💡 Recommendation:');
