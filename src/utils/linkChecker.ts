@@ -1,6 +1,5 @@
 
 import { ScanResult } from "../components/ScanResults";
-import { supabase } from "@/integrations/supabase/client";
 import { getSuspicionScore, combineAnalysis } from "./suspiciousUrlScorer";
 
 export class TooManyChecksError extends Error {
@@ -26,19 +25,22 @@ export const checkLink = async (input: string): Promise<ScanResult> => {
     
     console.log("🛡️ Starting TRIPLE-LAYER SECURITY ANALYSIS for:", input);
     
-    // Use Supabase Edge Function for proper API calls
-    const { data, error } = await supabase.functions.invoke('check-link', {
-      body: { input, userId: 'anonymous' }
+    // The checker runs as a Vercel function on the same site (api/check-link.ts).
+    const response = await fetch('/api/check-link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input }),
     });
 
-    if (error) {
-      console.error("Edge function error:", error);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      if ((error as any)?.context?.status === 429) {
-        throw new TooManyChecksError();
-      }
+    if (response.status === 429) {
+      throw new TooManyChecksError();
+    }
+    if (!response.ok) {
+      console.error("Checker error:", response.status);
       throw new Error("Analysis service unavailable");
     }
+
+    const data = await response.json();
 
     console.log("✅ Edge function response:", data);
 

@@ -5,7 +5,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { cn } from "@/lib/utils";
 import { toast } from "@/hooks/use-toast";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { supabase } from "@/integrations/supabase/client";
 
 export type ScanResult = {
   url: string;
@@ -145,17 +144,19 @@ const ScanResults: React.FC<ScanResultsProps> = ({ result, onReset }) => {
     });
   };
 
-  // Saves "this result looks wrong" to the link_reports table, so the checker can be improved.
+  // Sends "this result looks wrong" to api/report.ts, which writes it to the site's Vercel log.
   const handleReport = async () => {
     setReportState('sending');
-    // link_reports is added by supabase/migrations/20261213090000_link_reports.sql.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { error } = await (supabase as any).from('link_reports').insert({
-      checked_input: url.slice(0, 2048),
-      verdict: warningLevel,
-      says: isSafe ? 'is_unsafe' : 'is_safe',
-    });
-    if (error) {
+    const ok = await fetch('/api/report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        checked_input: url.slice(0, 2048),
+        verdict: warningLevel,
+        says: isSafe ? 'is_unsafe' : 'is_safe',
+      }),
+    }).then((r) => r.ok).catch(() => false);
+    if (!ok) {
       setReportState('idle');
       toast({
         title: "Couldn't send your report",

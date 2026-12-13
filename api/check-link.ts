@@ -1,17 +1,21 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
+// Vercel function that checks a link or email address. It runs on the same host as the website,
+// so no other service is needed to run it. Vercel serves it at /api/check-link.
+export const config = { runtime: "edge" }
 
-// Keys live in Supabase's secret settings, never in the code:
-//   supabase secrets set IPQS_API_KEY=... VIRUSTOTAL_API_KEY=...
-const IPQS_KEY = Deno.env.get("IPQS_API_KEY") ?? ""
-const VIRUSTOTAL_KEY = Deno.env.get("VIRUSTOTAL_API_KEY") ?? ""
+declare const process: { env: Record<string, string | undefined> }
 
-// Only these sites may call the checker from a browser. Add more with the ALLOWED_ORIGINS secret,
-// separated by commas.
+// Keys live in Vercel's environment variables (Project > Settings > Environment Variables),
+// never in the code.
+const IPQS_KEY = process.env.IPQS_API_KEY ?? ""
+const VIRUSTOTAL_KEY = process.env.VIRUSTOTAL_API_KEY ?? ""
+
+// Only these sites may call the checker from a browser. Add more with the ALLOWED_ORIGINS
+// environment variable, separated by commas.
 const ALLOWED_ORIGINS = [
   "https://link-guardian-safecheck.vercel.app",
   "http://localhost:8080",
   "http://localhost:5173",
-  ...(Deno.env.get("ALLOWED_ORIGINS") ?? "").split(",").map((o) => o.trim()).filter(Boolean),
+  ...(process.env.ALLOWED_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean),
 ]
 
 function corsFor(req: Request) {
@@ -39,12 +43,19 @@ function overLimit(ip: string) {
 
 const MAX_INPUT_LENGTH = 2048
 
-serve(async (req) => {
+export default async function handler(req: Request): Promise<Response> {
   const corsHeaders = corsFor(req)
 
   // Handle CORS
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders, status: 204 })
+  }
+
+  if (req.method !== "POST") {
+    return new Response(
+      JSON.stringify({ error: "Use POST" }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 405 }
+    )
   }
 
   const origin = req.headers.get("origin")
@@ -177,7 +188,7 @@ serve(async (req) => {
       { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 500 }
     )
   }
-})
+}
 
 // Real VirusTotal API implementation
 async function callVirusTotalAPI(url: string, apiKey: string) {
@@ -420,7 +431,7 @@ function analyzeHeuristics(url: string, domain: string, ipqsResult: any = null, 
   
   console.log(`🧠 Heuristic analysis complete: Score=${score}, Risk=${riskLevel}`)
   
-  return { score, riskLevel, factors, explanation }
+  return { score: Math.min(100, score), riskLevel, factors, explanation }
 }
 
 function combineAnalysis(input: string, type: string, ipqs: any, vt: any, heuristic: any) {
@@ -484,7 +495,7 @@ function combineAnalysis(input: string, type: string, ipqs: any, vt: any, heuris
     type,
     warningLevel,
     timestamp: new Date(),
-    riskScore: Math.round(riskScore),
+    riskScore: Math.min(100, Math.round(riskScore)),
     confidenceLevel,
     phishing: ipqs?.phishing || false,
     suspicious: ipqs?.suspicious || vt?.detected || false,
