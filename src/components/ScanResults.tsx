@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { cn } from "@/lib/utils";
 import { toast } from "@/hooks/use-toast";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { supabase } from "@/integrations/supabase/client";
 
 export type ScanResult = {
   url: string;
@@ -30,7 +31,15 @@ interface ScanResultsProps {
   onReset: () => void;
 }
 
+// The services that actually answered for this check, so the page never claims one that didn't.
+export const sourcesUsed = (r: Pick<ScanResult, 'ipqsAnalysis' | 'virusTotalAnalysis'>) =>
+  [r.ipqsAnalysis ? 'IPQS' : null, r.virusTotalAnalysis ? 'VirusTotal' : null, 'Heuristic Analysis']
+    .filter(Boolean)
+    .join(' + ');
+
 const ScanResults: React.FC<ScanResultsProps> = ({ result, onReset }) => {
+  const [reportState, setReportState] = React.useState<'idle' | 'sending' | 'sent'>('idle');
+
   if (!result) return null;
 
   const { url, isSafe, type, threatDetails, warningLevel = isSafe ? 'safe' : 'danger' } = result;
@@ -136,11 +145,29 @@ const ScanResults: React.FC<ScanResultsProps> = ({ result, onReset }) => {
     });
   };
 
-  const handleReport = () => {
+  // Saves "this result looks wrong" to the link_reports table, so the checker can be improved.
+  const handleReport = async () => {
+    setReportState('sending');
+    // link_reports is added by supabase/migrations/20261213090000_link_reports.sql.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { error } = await (supabase as any).from('link_reports').insert({
+      checked_input: url.slice(0, 2048),
+      verdict: warningLevel,
+      says: isSafe ? 'is_unsafe' : 'is_safe',
+    });
+    if (error) {
+      setReportState('idle');
+      toast({
+        title: "Couldn't send your report",
+        description: "Please try again in a moment.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setReportState('sent');
     toast({
-      title: "Report submitted",
-      description: "Thank you for helping to make the internet safer.",
-      variant: "destructive",
+      title: "Thanks, report sent",
+      description: "We'll use it to improve future checks.",
     });
   };
   
@@ -177,7 +204,7 @@ const ScanResults: React.FC<ScanResultsProps> = ({ result, onReset }) => {
           </Button>
         </div>
         <CardDescription>
-          Scan completed at {result.timestamp.toLocaleTimeString()} • IPQS + VirusTotal + Heuristic Analysis
+          Scan completed at {result.timestamp.toLocaleTimeString()} • {sourcesUsed(result)}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -218,8 +245,8 @@ const ScanResults: React.FC<ScanResultsProps> = ({ result, onReset }) => {
             </div>
             <p className="text-xs text-muted-foreground">
               {isSafe 
-                ? "Our triple-layer security analysis (IPQS + VirusTotal + Internal Heuristics) did not detect significant security risks with this item."
-                : "Our triple-layer security analysis detected potential concerns using multiple external threat intelligence services and internal pattern recognition."}
+                ? `Our analysis (${sourcesUsed(result)}) did not detect significant security risks with this item.`
+                : `Our analysis (${sourcesUsed(result)}) detected potential concerns with this item.`}
             </p>
           </div>
           
@@ -227,11 +254,17 @@ const ScanResults: React.FC<ScanResultsProps> = ({ result, onReset }) => {
             <Button variant="outline" onClick={onReset}>
               Check Another
             </Button>
-            {!isSafe && (
-              <Button variant="destructive" onClick={handleReport}>
-                Report Issue
-              </Button>
-            )}
+            <Button
+              variant="ghost"
+              onClick={handleReport}
+              disabled={reportState !== 'idle'}
+            >
+              {reportState === 'sent'
+                ? 'Report sent'
+                : reportState === 'sending'
+                  ? 'Sending...'
+                  : isSafe ? 'I think this is unsafe' : 'I think this is safe'}
+            </Button>
             {type === 'link' && isSafe && (
               <Button onClick={handleVisitSite}>
                 <ExternalLink className="h-4 w-4 mr-2" />

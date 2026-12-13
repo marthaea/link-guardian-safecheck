@@ -3,6 +3,13 @@ import { ScanResult } from "../components/ScanResults";
 import { supabase } from "@/integrations/supabase/client";
 import { getSuspicionScore, combineAnalysis } from "./suspiciousUrlScorer";
 
+export class TooManyChecksError extends Error {
+  constructor() {
+    super("Too many checks. Please wait a minute and try again.");
+    this.name = "TooManyChecksError";
+  }
+}
+
 // Simple in-memory cache for consistent results
 const linkCache = new Map<string, ScanResult>();
 
@@ -26,6 +33,10 @@ export const checkLink = async (input: string): Promise<ScanResult> => {
 
     if (error) {
       console.error("Edge function error:", error);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      if ((error as any)?.context?.status === 429) {
+        throw new TooManyChecksError();
+      }
       throw new Error("Analysis service unavailable");
     }
 
@@ -47,6 +58,8 @@ export const checkLink = async (input: string): Promise<ScanResult> => {
       country: data.country || 'Unknown',
       heuristicScore: data.heuristicAnalysis?.score || 0,
       heuristicRiskLevel: data.heuristicAnalysis?.riskLevel || 'medium',
+      ipqsAnalysis: data.ipqsAnalysis || undefined,
+      virusTotalAnalysis: data.virusTotalAnalysis || undefined,
     };
     
     // Cache the result for consistent future checks
@@ -58,6 +71,8 @@ export const checkLink = async (input: string): Promise<ScanResult> => {
     return scanResult;
   } catch (error) {
     console.error("Link checker error:", error);
+    // Too many checks in a minute: tell the person to wait, and don't cache this answer.
+    if (error instanceof TooManyChecksError) throw error;
     
     // Fall back to enhanced heuristic analysis only when edge function fails
     const heuristicAnalysis = getSuspicionScore(input, null);
@@ -160,7 +175,7 @@ function formatEdgeFunctionDetails(data: any): string {
   details.push('📊 Final Security Assessment:');
   details.push(`   • Combined Risk Score: ${data.riskScore}/100`);
   details.push(`   • Security Status: ${data.isSafe ? 'SAFE' : 'POTENTIALLY UNSAFE'}`);
-  details.push('   • Analysis Sources: IPQS + VirusTotal + Enhanced Heuristics');
+  details.push(`   • Analysis Sources: ${[data.ipqsAnalysis ? 'IPQS' : null, data.virusTotalAnalysis ? 'VirusTotal' : null, 'Enhanced Heuristics'].filter(Boolean).join(' + ')}`);
   
   details.push('');
   details.push('💡 Recommendation:');
